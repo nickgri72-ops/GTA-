@@ -1,0 +1,188 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>Mini GTA Max v2</title>
+<style>
+body { margin:0; overflow:hidden; background:black; touch-action:none; }
+#crosshair { position:fixed; top:50%; left:50%; transform:translate(-50%,-50%); color:white; font-size:24px; pointer-events:none; }
+#weaponWheel { position:fixed; top:50%; left:50%; width:200px; height:200px; border-radius:50%; background:rgba(0,0,0,0.7); transform:translate(-50%,-50%); display:none; }
+.weapon { position:absolute; color:white; font-size:24px; cursor:pointer; }
+.weapon:nth-child(1) { top:15px; left:85px; }
+.weapon:nth-child(2) { bottom:15px; left:75px; }
+#joystick {
+  position: fixed; bottom:50px; left:50px; width:100px; height:100px;
+  border-radius:50%; background: rgba(255,255,255,0.2); touch-action:none;
+}
+</style>
+</head>
+<body>
+<div id="crosshair">+</div>
+<div id="weaponWheel">
+  <div class="weapon" data-gun="pistol">🔫</div>
+  <div class="weapon" data-gun="rifle">🔫🔫</div>
+</div>
+<div id="joystick"></div>
+<script src="https://cdn.jsdelivr.net/npm/three@0.152.2/build/three.min.js"></script>
+<script>
+// ===== BASIC SCENE =====
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x87ceeb);
+const camera = new THREE.PerspectiveCamera(75, window.innerWidth/window.innerHeight, 0.1, 1000);
+const renderer = new THREE.WebGLRenderer({antialias:true});
+renderer.setSize(window.innerWidth, window.innerHeight);
+document.body.appendChild(renderer.domElement);
+
+// ===== LIGHT =====
+scene.add(new THREE.AmbientLight(0xffffff, 0.6));
+const sun = new THREE.DirectionalLight(0xffffff,0.8);
+sun.position.set(50,100,50);
+scene.add(sun);
+
+// ===== GROUND =====
+const ground = new THREE.Mesh(
+  new THREE.PlaneGeometry(500,500),
+  new THREE.MeshStandardMaterial({color:0x2ecc71})
+);
+ground.rotation.x = -Math.PI/2;
+scene.add(ground);
+
+// ===== BUILDINGS =====
+for(let i=0;i<20;i++){
+  const b = new THREE.Mesh(
+    new THREE.BoxGeometry(3+Math.random()*5,5+Math.random()*15,3+Math.random()*5),
+    new THREE.MeshStandardMaterial({color:0x888888})
+  );
+  b.position.set((Math.random()-0.5)*200, b.geometry.parameters.height/2, (Math.random()-0.5)*200);
+  scene.add(b);
+}
+
+// ===== CARS =====
+const cars = [];
+for(let i=0;i<5;i++){
+  const car = new THREE.Mesh(
+    new THREE.BoxGeometry(2,1,4),
+    new THREE.MeshStandardMaterial({color:Math.random()*0xffffff})
+  );
+  car.position.set((Math.random()-0.5)*100,0.5,(Math.random()-0.5)*100);
+  scene.add(car);
+  cars.push(car);
+}
+
+// ===== NPCS =====
+const npcs = [];
+for(let i=0;i<5;i++){
+  const npc = new THREE.Mesh(
+    new THREE.BoxGeometry(1,2,1),
+    new THREE.MeshStandardMaterial({color:0xff0000})
+  );
+  npc.position.set((Math.random()-0.5)*100,1,(Math.random()-0.5)*100);
+  scene.add(npc);
+  npcs.push({mesh:npc, dir:new THREE.Vector3(Math.random()-0.5,0,Math.random()-0.5).normalize()});
+}
+
+// ===== PLAYER =====
+const player = new THREE.Object3D();
+player.position.set(0,1,0);
+scene.add(player);
+let currentGun="pistol";
+let currentCar=null;
+
+// ===== INPUT =====
+const keys={};
+let yaw=0,pitch=0,isLooking=false,aiming=false;
+const mouse=new THREE.Vector2();
+const raycaster=new THREE.Raycaster();
+const joystick=document.getElementById("joystick");
+let joystickTouchId=null;
+let joystickVector={x:0,y:0};
+
+window.addEventListener("keydown",e=>{keys[e.key.toLowerCase()]=true;if(e.key.toLowerCase()=="q")document.getElementById("weaponWheel").style.display="block";});
+window.addEventListener("keyup",e=>{keys[e.key.toLowerCase()]=false;if(e.key.toLowerCase()=="q")document.getElementById("weaponWheel").style.display="none";});
+
+document.querySelectorAll(".weapon").forEach(w=>{w.onclick=()=>{currentGun=w.dataset.gun;document.getElementById("weaponWheel").style.display="none";}});
+
+renderer.domElement.addEventListener("mousedown",e=>{if(e.button===0||e.button===2)isLooking=true;});
+window.addEventListener("mouseup",()=>isLooking=false);
+window.addEventListener("mousemove",e=>{if(!isLooking)return;yaw-=e.movementX*0.002;pitch-=e.movementY*0.002;pitch=Math.max(-Math.PI/2,Math.min(Math.PI/2,pitch));});
+window.addEventListener("contextmenu",e=>e.preventDefault());
+window.addEventListener("mousedown",e=>{if(e.button===2)aiming=true;});
+window.addEventListener("mouseup",e=>{if(e.button===2)aiming=false;});
+window.addEventListener("mousedown",e=>{if(e.button===0)shoot();});
+
+// ===== TOUCH JOYSTICK =====
+joystick.addEventListener("touchstart", e=>{joystickTouchId=e.changedTouches[0].identifier;});
+joystick.addEventListener("touchmove", e=>{
+  for(let t of e.changedTouches){
+    if(t.identifier===joystickTouchId){
+      joystickVector.x = (t.clientX - joystick.offsetLeft - 50)/50;
+      joystickVector.y = (t.clientY - joystick.offsetTop - 50)/50;
+    }
+  }
+});
+joystick.addEventListener("touchend", e=>{
+  for(let t of e.changedTouches){
+    if(t.identifier===joystickTouchId){ joystickVector.x=0; joystickVector.y=0; joystickTouchId=null; }
+  }
+});
+
+// ===== SHOOT =====
+function shoot(){
+  raycaster.setFromCamera(mouse,camera);
+  const hits=raycaster.intersectObjects(scene.children,true);
+  if(hits.length>0){
+    const hit=hits[0].object;
+    if(npcs.some(n=>n.mesh===hit) || cars.includes(hit)){
+      hit.material.color.set(0xffff00);
+      // NPC alert
+      npcs.forEach(npc=>{
+        npc.dir.copy(player.position.clone().sub(npc.mesh.position).normalize());
+      });
+    }
+  }
+}
+
+// ===== TOUCH LOOK =====
+let touchStart=null;
+renderer.domElement.addEventListener("touchstart", e=>{ if(e.touches.length==1){touchStart={x:e.touches[0].clientX,y:e.touches[0].clientY}; }});
+renderer.domElement.addEventListener("touchmove", e=>{ if(!touchStart)return; const dx=e.touches[0].clientX-touchStart.x; const dy=e.touches[0].clientY-touchStart.y; yaw-=dx*0.002; pitch-=dy*0.002; pitch=Math.max(-Math.PI/2,Math.min(Math.PI/2,pitch)); touchStart={x:e.touches[0].clientX,y:e.touches[0].clientY};});
+
+// ===== ANIMATE =====
+function animate(){
+  requestAnimationFrame(animate);
+
+  // Camera third-person
+  camera.rotation.order="YXZ";
+  camera.rotation.y=yaw;
+  camera.rotation.x=pitch;
+  const camOffset=new THREE.Vector3(0,5,10);
+  camOffset.applyAxisAngle(new THREE.Vector3(0,1,0),yaw);
+  camera.position.copy(player.position).add(camOffset);
+  camera.lookAt(player.position.clone().add(new THREE.Vector3(0,2,0)));
+
+  // Movement
+  const dir=new THREE.Vector3();
+  camera.getWorldDirection(dir); dir.y=0; dir.normalize();
+  let moveX=0,moveY=0;
+  if(keys["w"]) moveY+=0.15; if(keys["s"]) moveY-=0.15;
+  if(keys["a"]) moveX-=0.15; if(keys["d"]) moveX+=0.15;
+  // joystick
+  moveX+=joystickVector.x*0.15;
+  moveY+=joystickVector.y*0.15;
+  player.position.add(dir.clone().multiplyScalar(moveY));
+  player.position.add(new THREE.Vector3(-dir.z,0,dir.x).multiplyScalar(moveX));
+
+  // NPC wandering
+  npcs.forEach(npc=>{
+    npc.mesh.position.add(npc.dir.clone().multiplyScalar(0.02));
+    if(Math.random()<0.01) npc.dir.set(Math.random()-0.5,0,Math.random()-0.5).normalize();
+  });
+
+  renderer.render(scene,camera);
+}
+animate();
+
+window.addEventListener("resize",()=>{camera.aspect=window.innerWidth/window.innerHeight;camera.updateProjectionMatrix();renderer.setSize(window.innerWidth,window.innerHeight);});
+</script>
+</body>
+</html>
